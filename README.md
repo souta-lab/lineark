@@ -6,6 +6,7 @@
 
 A searchable local SQLite archive for LINE chat history.
 
+[![CI](https://github.com/souta-lab/lineark/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/souta-lab/lineark/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/Rust-2021-orange)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 ![SQLite](https://img.shields.io/badge/SQLite-FTS5-003B57)
