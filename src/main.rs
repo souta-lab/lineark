@@ -5,7 +5,7 @@ mod snapshot;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use model::{format_day_time, format_timestamp, format_timestamp_iso, ChatInfo, Message};
+use model::{ChatInfo, Message, format_day_time, format_timestamp, format_timestamp_iso};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};

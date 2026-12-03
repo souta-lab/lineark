@@ -1,7 +1,8 @@
 [package]
 name = "lineark"
 version = "0.3.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.85"
 license = "MIT"
 description = "A searchable local archive for LINE chat history"
 
