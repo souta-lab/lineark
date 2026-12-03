@@ -1,6 +1,6 @@
 use crate::model::{ChatInfo, Message};
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 pub fn initialize(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;
@@ -41,7 +41,9 @@ pub fn search(
     } else {
         "m.body LIKE '%' || :term || '%'"
     };
-    let sql = format!("SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id FROM messages m JOIN chats c USING(chat_key) WHERE {predicate} AND {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit");
+    let sql = format!(
+        "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id FROM messages m JOIN chats c USING(chat_key) WHERE {predicate} AND {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
+    );
     let term = if long {
         format!("\"{}\"", query.replace('"', "\"\""))
     } else {
@@ -60,8 +62,7 @@ pub fn search(
 }
 
 /// LIKE substring match on chat name or key; `:chat` NULL matches every chat.
-const CHAT_FILTER: &str =
-    "(:chat IS NULL OR c.chat_name LIKE '%' || :chat || '%' OR c.chat_key LIKE '%' || :chat || '%')";
+const CHAT_FILTER: &str = "(:chat IS NULL OR c.chat_name LIKE '%' || :chat || '%' OR c.chat_key LIKE '%' || :chat || '%')";
 
 fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -78,7 +79,9 @@ fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
 /// All messages of the chats matching `chat` (substring of name or key; `None`
 /// = every chat), oldest first.
 pub fn export_messages(conn: &Connection, chat: Option<&str>) -> Result<Vec<Message>> {
-    let sql = format!("SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id FROM messages m JOIN chats c USING(chat_key) WHERE {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC");
+    let sql = format!(
+        "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id FROM messages m JOIN chats c USING(chat_key) WHERE {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC"
+    );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::named_params! { ":chat": chat }, map_message)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -167,7 +170,7 @@ mod tests {
             chat_type: "GROUP".into(),
         };
         let base = 1_761_869_520_000; // 2025-10-31 09:12 JST
-                                      // Inserted out of order; the same-ms pair must fall back to id order.
+        // Inserted out of order; the same-ms pair must fall back to id order.
         import(
             &mut conn,
             &alice,

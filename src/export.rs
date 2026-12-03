@@ -1,5 +1,5 @@
-use crate::model::{tokyo, Message};
-use anyhow::{bail, Context, Result};
+use crate::model::{Message, tokyo};
+use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, NaiveTime, TimeZone};
 
 fn date_header(line: &str) -> Option<&str> {
@@ -102,10 +102,12 @@ mod tests {
     }
     #[test]
     fn rejects_missing_header_or_date() {
-        assert!(parse_export("hello")
-            .unwrap_err()
-            .to_string()
-            .contains("not a LINE export"));
+        assert!(
+            parse_export("hello")
+                .unwrap_err()
+                .to_string()
+                .contains("not a LINE export")
+        );
         assert!(parse_export("[LINE] Bobとのトーク履歴\n09:12\tBob\thello").is_err());
     }
 }
