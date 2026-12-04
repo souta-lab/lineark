@@ -86,7 +86,7 @@ cargo build
 cargo test
 ```
 
-Tests use synthetic messages and an in-memory database. Run with `--offline` when dependencies are already cached and network access is unavailable.
+Unit tests use synthetic messages and an in-memory database; the CLI integration tests use temporary on-disk databases. Run with `--offline` when dependencies are already cached and network access is unavailable.
 
 ## 📄 License
 
