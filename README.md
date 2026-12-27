@@ -30,7 +30,7 @@ LINE redistributes only recent history to new clients. Exported phone histories 
 
 - Import UTF-8 phone exports and JSON snapshots.
 - Deduplicate messages by chat, timestamp, sender, and body.
-- Search Japanese and other text with SQLite FTS5.
+- Search Japanese and other text with SQLite FTS5, with optional JSON or CSV export.
 - List chats and archive statistics. Display timestamps in Japan time (UTC+9).
 - Export messages as JSONL or LINE-style text, to stdout or a file.
 
@@ -51,6 +51,8 @@ SQLite is bundled with the binary.
 lineark import-export ./fictional-chat.txt
 lineark import-snapshot ./snapshots
 lineark search '明日は' --chat Alice --limit 20
+lineark search '明日は' --format json --out ./matches.json
+lineark search '明日は' --format csv --out ./matches.csv
 lineark chats
 lineark stats
 lineark export
@@ -77,7 +79,7 @@ Exports and snapshots keep separate chat identifiers; lineark does not infer tha
 
 Queries with at least three Unicode characters use FTS5's trigram tokenizer, supporting Japanese substring search without word segmentation. Queries are quoted as literal FTS phrases. Queries of one or two characters use SQLite `LIKE`; `%` and `_` follow LIKE wildcard rules. The optional chat filter also uses LIKE substring matching on name or key.
 
-Results show the oldest matches first, up to the limit (default 50). Multiline bodies are displayed with ` / ` between lines. All displayed dates use fixed UTC+9.
+Results show the oldest matches first, up to the limit (default 50). In the default `text` format, multiline bodies are displayed with ` / ` between lines. Pass `--format json` or `--format csv` to export matching messages (with `chat_key`, `chat_name`, ISO 8601 JST `timestamp`, `sender`, and `body`, preserving newlines), and `--out <path>` to write to a file instead of stdout. All displayed dates use fixed UTC+9.
 
 ## 🛠️ Development
 

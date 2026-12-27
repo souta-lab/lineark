@@ -32,6 +32,10 @@ enum Command {
         chat: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        #[arg(long, value_enum, default_value_t = SearchFormat::Text)]
+        format: SearchFormat,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     Chats,
     Stats,
@@ -46,13 +50,20 @@ enum Command {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum SearchFormat {
+    Text,
+    Json,
+    Csv,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ExportFormat {
     Jsonl,
     Text,
 }
 
 #[derive(Serialize)]
-struct JsonlRecord<'a> {
+struct MessageRecord<'a> {
     chat_key: &'a str,
     chat_name: &'a str,
     timestamp: String,
@@ -60,20 +71,92 @@ struct JsonlRecord<'a> {
     body: &'a str,
 }
 
-fn render_jsonl(messages: &[Message]) -> Result<String> {
-    let mut out = String::new();
-    for m in messages {
-        let record = JsonlRecord {
+impl<'a> MessageRecord<'a> {
+    fn from_message(m: &'a Message) -> Self {
+        Self {
             chat_key: &m.chat_key,
             chat_name: &m.chat_name,
             timestamp: format_timestamp_iso(m.ts_ms),
             sender: &m.sender,
             body: &m.body,
-        };
+        }
+    }
+}
+
+fn render_jsonl(messages: &[Message]) -> Result<String> {
+    let mut out = String::new();
+    for m in messages {
+        let record = MessageRecord::from_message(m);
         out.push_str(&serde_json::to_string(&record)?);
         out.push('\n');
     }
     Ok(out)
+}
+
+fn render_json(messages: &[Message]) -> Result<String> {
+    let records: Vec<MessageRecord<'_>> =
+        messages.iter().map(MessageRecord::from_message).collect();
+    let mut out = serde_json::to_string_pretty(&records)?;
+    out.push('\n');
+    Ok(out)
+}
+
+fn escape_csv_field(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        let mut escaped = String::with_capacity(field.len() + 2);
+        escaped.push('"');
+        for ch in field.chars() {
+            if ch == '"' {
+                escaped.push('"');
+            }
+            escaped.push(ch);
+        }
+        escaped.push('"');
+        escaped
+    } else {
+        field.to_string()
+    }
+}
+
+fn render_csv(messages: &[Message]) -> String {
+    let mut out = String::from("chat_key,chat_name,timestamp,sender,body\n");
+    for m in messages {
+        let timestamp = format_timestamp_iso(m.ts_ms);
+        let fields = [
+            m.chat_key.as_str(),
+            m.chat_name.as_str(),
+            timestamp.as_str(),
+            m.sender.as_str(),
+            m.body.as_str(),
+        ];
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&escape_csv_field(field));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn render_search_text(messages: &[Message]) -> String {
+    let mut out = String::new();
+    for m in messages {
+        let label = if m.chat_name.is_empty() {
+            &m.chat_key
+        } else {
+            &m.chat_name
+        };
+        out.push_str(&format!(
+            "{}  {}  {}: {}\n",
+            format_timestamp(m.ts_ms),
+            label,
+            m.sender,
+            m.body.replace('\r', "").replace('\n', " / ")
+        ));
+    }
+    out
 }
 
 /// LINE-export-like text: a `[LINE] <name>` header per chat, `YYYY/MM/DD`
@@ -207,21 +290,20 @@ fn run() -> Result<()> {
                 "imported {total} messages ({added} new) from {imported} files; {skipped} skipped"
             );
         }
-        Command::Search { query, chat, limit } => {
-            for m in db::search(&conn, &query, chat.as_deref(), limit)? {
-                let label = if m.chat_name.is_empty() {
-                    &m.chat_key
-                } else {
-                    &m.chat_name
-                };
-                println!(
-                    "{}  {}  {}: {}",
-                    format_timestamp(m.ts_ms),
-                    label,
-                    m.sender,
-                    m.body.replace('\r', "").replace('\n', " / ")
-                );
-            }
+        Command::Search {
+            query,
+            chat,
+            limit,
+            format,
+            out,
+        } => {
+            let messages = db::search(&conn, &query, chat.as_deref(), limit)?;
+            let content = match format {
+                SearchFormat::Text => render_search_text(&messages),
+                SearchFormat::Json => render_json(&messages)?,
+                SearchFormat::Csv => render_csv(&messages),
+            };
+            write_output(out.as_ref(), &content)?;
         }
         Command::Chats => {
             let mut stmt = conn.prepare("SELECT c.chat_key,c.chat_name,count(m.id),min(m.ts_ms),max(m.ts_ms) FROM chats c LEFT JOIN messages m USING(chat_key) GROUP BY c.chat_key ORDER BY max(m.ts_ms) DESC,c.chat_key")?;
@@ -272,5 +354,62 @@ fn main() {
     if let Err(err) = run() {
         eprintln!("error: {err:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_message(body: &str) -> Message {
+        Message {
+            chat_key: "export:Alice".into(),
+            chat_name: "Alice".into(),
+            ts_ms: 1_761_869_520_000, // 2025-10-31 09:12 JST
+            sender: "Bob".into(),
+            body: body.into(),
+            source: "export".into(),
+            source_id: None,
+        }
+    }
+
+    #[test]
+    fn render_json_empty_and_messages() {
+        assert_eq!(render_json(&[]).unwrap(), "[]\n");
+        let messages = vec![sample_message("明日は雨らしい\n続き")];
+        let json = render_json(&messages).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["chat_key"], "export:Alice");
+        assert_eq!(arr[0]["chat_name"], "Alice");
+        assert_eq!(arr[0]["timestamp"], "2025-10-31T09:12:00+09:00");
+        assert_eq!(arr[0]["sender"], "Bob");
+        assert_eq!(arr[0]["body"], "明日は雨らしい\n続き");
+    }
+
+    #[test]
+    fn escape_csv_field_handles_special_chars() {
+        assert_eq!(escape_csv_field(""), "");
+        assert_eq!(escape_csv_field("plain"), "plain");
+        assert_eq!(escape_csv_field("a,b"), "\"a,b\"");
+        assert_eq!(escape_csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(escape_csv_field("line1\nline2"), "\"line1\nline2\"");
+        assert_eq!(escape_csv_field("line1\r\nline2"), "\"line1\r\nline2\"");
+    }
+
+    #[test]
+    fn render_csv_empty_and_escaped_fields() {
+        assert_eq!(
+            render_csv(&[]),
+            "chat_key,chat_name,timestamp,sender,body\n"
+        );
+        let mut msg = sample_message("hello, \"world\"\nnext line");
+        msg.chat_name = "Alice, Inc.".into();
+        let csv = render_csv(&[msg]);
+        assert_eq!(
+            csv,
+            "chat_key,chat_name,timestamp,sender,body\nexport:Alice,\"Alice, Inc.\",2025-10-31T09:12:00+09:00,Bob,\"hello, \"\"world\"\"\nnext line\"\n"
+        );
     }
 }

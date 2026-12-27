@@ -209,3 +209,118 @@ fn export_jsonl_text_and_filters() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn search_export_json_and_csv() {
+    let dir = std::env::temp_dir().join(format!("lineark-search-export-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("archive.db");
+    let run = |args: &[&str]| {
+        let result = export_output(&db, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+
+    let alice = dir.join("alice.txt");
+    fs::write(
+        &alice,
+        "[LINE] Aliceとのトーク履歴\n2025/10/31(金)\n09:12\tBob\t明日は雨, \"傘\"が必要\n続き\n2025/11/01(土)\n10:00\tAlice\t明日は晴れ",
+    )
+    .unwrap();
+    let bob = dir.join("bob.txt");
+    fs::write(
+        &bob,
+        "[LINE] Bobとのトーク履歴\n2025/10/30(木)\n08:00\tCarol\t明日は予定あり",
+    )
+    .unwrap();
+    run(&["import-export", alice.to_str().unwrap()]);
+    run(&["import-export", bob.to_str().unwrap()]);
+
+    // JSON output to stdout, oldest-first across chats.
+    let json = run(&["search", "明日は", "--format", "json"]);
+    let records: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["chat_key"], "export:Bob");
+    assert_eq!(records[0]["chat_name"], "Bob");
+    assert_eq!(records[0]["timestamp"], "2025-10-30T08:00:00+09:00");
+    assert_eq!(records[0]["sender"], "Carol");
+    assert_eq!(records[0]["body"], "明日は予定あり");
+    assert_eq!(records[1]["chat_name"], "Alice");
+    assert_eq!(records[1]["body"], "明日は雨, \"傘\"が必要\n続き");
+    assert_eq!(records[2]["timestamp"], "2025-11-01T10:00:00+09:00");
+
+    // --chat and --limit apply to JSON output.
+    let limited: Vec<serde_json::Value> = serde_json::from_str(&run(&[
+        "search",
+        "明日は",
+        "--chat",
+        "Alice",
+        "--limit",
+        "1",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0]["sender"], "Bob");
+
+    // Empty search produces an empty JSON array.
+    let empty_json: Vec<serde_json::Value> =
+        serde_json::from_str(&run(&["search", "存在しない語句", "--format", "json"])).unwrap();
+    assert!(empty_json.is_empty());
+
+    // CSV output to stdout with RFC 4180 quoting for commas, quotes, and newlines.
+    let csv = run(&["search", "明日は", "--chat", "Alice", "--format", "csv"]);
+    assert_eq!(
+        csv,
+        "chat_key,chat_name,timestamp,sender,body\nexport:Alice,Alice,2025-10-31T09:12:00+09:00,Bob,\"明日は雨, \"\"傘\"\"が必要\n続き\"\nexport:Alice,Alice,2025-11-01T10:00:00+09:00,Alice,明日は晴れ\n"
+    );
+
+    // Empty search produces header-only CSV.
+    assert_eq!(
+        run(&["search", "存在しない語句", "--format", "csv"]),
+        "chat_key,chat_name,timestamp,sender,body\n"
+    );
+
+    // --out writes JSON / CSV to a file and leaves stdout empty.
+    let out_json = dir.join("search.json");
+    assert_eq!(
+        run(&[
+            "search",
+            "明日は",
+            "--format",
+            "json",
+            "--out",
+            out_json.to_str().unwrap()
+        ]),
+        ""
+    );
+    assert_eq!(fs::read_to_string(&out_json).unwrap(), json);
+
+    let out_csv = dir.join("search.csv");
+    assert_eq!(
+        run(&[
+            "search",
+            "明日は",
+            "--chat",
+            "Alice",
+            "--format",
+            "csv",
+            "--out",
+            out_csv.to_str().unwrap()
+        ]),
+        ""
+    );
+    assert_eq!(fs::read_to_string(&out_csv).unwrap(), csv);
+
+    // Invalid --format on search is rejected by clap.
+    let bad = export_output(&db, &["search", "明日は", "--format", "yaml"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid value 'yaml'"));
+
+    fs::remove_dir_all(dir).unwrap();
+}
