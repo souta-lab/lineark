@@ -29,26 +29,110 @@ pub fn import(conn: &mut Connection, chat: &ChatInfo, messages: &[Message]) -> R
     Ok(count)
 }
 
+/// One search hit: the message plus a snippet of its body around the match,
+/// with the matched text wrapped in `[` `]`.
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub message: Message,
+    pub snippet: String,
+}
+
+/// Search outcome: `total` counts every match (before `limit` is applied),
+/// `hits` holds at most `limit` of them, oldest first.
+#[derive(Debug, Clone)]
+pub struct SearchResults {
+    pub total: usize,
+    pub hits: Vec<SearchHit>,
+}
+
+/// Build a snippet around the first occurrence of `query` in `body`,
+/// wrapping the match in `[` `]` and marking truncated ends with `…`.
+/// Used for short (LIKE) queries, which cannot use the FTS5 `snippet()`
+/// function. Falls back to the head of the body when there is no exact
+/// occurrence (e.g. an ASCII case difference under LIKE).
+pub fn make_snippet(body: &str, query: &str) -> String {
+    const CONTEXT: usize = 16;
+    let chars: Vec<char> = body.chars().collect();
+    let query_len = query.chars().count();
+    let Some(byte_idx) = body.find(query) else {
+        let end = chars.len().min(CONTEXT * 2 + query_len);
+        let mut out: String = chars[..end].iter().collect();
+        if end < chars.len() {
+            out.push('…');
+        }
+        return out;
+    };
+    let char_idx = body[..byte_idx].chars().count();
+    let start = char_idx.saturating_sub(CONTEXT);
+    let end = (char_idx + query_len + CONTEXT).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..char_idx]);
+    out.push('[');
+    out.extend(&chars[char_idx..char_idx + query_len]);
+    out.push(']');
+    out.extend(&chars[char_idx + query_len..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Convenience wrapper kept for callers that only need the messages.
+#[allow(dead_code)]
 pub fn search(
     conn: &Connection,
     query: &str,
     chat: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Message>> {
+    Ok(search_hits(conn, query, chat, limit)?
+        .hits
+        .into_iter()
+        .map(|h| h.message)
+        .collect())
+}
+
+pub fn search_hits(
+    conn: &Connection,
+    query: &str,
+    chat: Option<&str>,
+    limit: usize,
+) -> Result<SearchResults> {
     let long = query.chars().count() >= 3;
-    let predicate = if long {
-        "m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH :term)"
-    } else {
-        "m.body LIKE '%' || :term || '%'"
-    };
-    let sql = format!(
-        "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id FROM messages m JOIN chats c USING(chat_key) WHERE {predicate} AND {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
-    );
     let term = if long {
         format!("\"{}\"", query.replace('"', "\"\""))
     } else {
         query.to_string()
     };
+    // Long queries join the FTS index so SQLite's snippet() can highlight the
+    // match; short queries fall back to LIKE plus make_snippet().
+    let (count_sql, sql) = if long {
+        (
+            format!(
+                "SELECT count(*) FROM messages m JOIN chats c USING(chat_key) JOIN messages_fts ON messages_fts.rowid=m.id WHERE messages_fts MATCH :term AND {CHAT_FILTER}"
+            ),
+            format!(
+                "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id, snippet(messages_fts, 0, '[', ']', '…', 16) FROM messages m JOIN chats c USING(chat_key) JOIN messages_fts ON messages_fts.rowid=m.id WHERE messages_fts MATCH :term AND {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
+            ),
+        )
+    } else {
+        (
+            format!(
+                "SELECT count(*) FROM messages m JOIN chats c USING(chat_key) WHERE m.body LIKE '%' || :term || '%' AND {CHAT_FILTER}"
+            ),
+            format!(
+                "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id, NULL FROM messages m JOIN chats c USING(chat_key) WHERE m.body LIKE '%' || :term || '%' AND {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
+            ),
+        )
+    };
+    let total: i64 = conn.query_row(
+        &count_sql,
+        rusqlite::named_params! { ":term": term, ":chat": chat },
+        |r| r.get(0),
+    )?;
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(
         rusqlite::named_params! {
@@ -56,9 +140,18 @@ pub fn search(
             ":chat": chat,
             ":limit": i64::try_from(limit).unwrap_or(i64::MAX),
         },
-        map_message,
+        |r| Ok((map_message(r)?, r.get::<_, Option<String>>(7)?)),
     )?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut hits = Vec::new();
+    for row in rows {
+        let (message, snippet) = row?;
+        let snippet = snippet.unwrap_or_else(|| make_snippet(&message.body, query));
+        hits.push(SearchHit { message, snippet });
+    }
+    Ok(SearchResults {
+        total: usize::try_from(total).unwrap_or(0),
+        hits,
+    })
 }
 
 /// LIKE substring match on chat name or key; `:chat` NULL matches every chat.
@@ -141,6 +234,59 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 0);
         }
+    }
+
+    #[test]
+    fn search_hits_reports_total_before_limit_and_snippets() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize(&conn).unwrap();
+        let chat = ChatInfo {
+            chat_key: "export:Alice".into(),
+            chat_name: "Alice".into(),
+            chat_type: String::new(),
+        };
+        let base = 1_761_869_520_000;
+        import(
+            &mut conn,
+            &chat,
+            &[
+                message(&chat, base, "明日は雨らしいので傘を持っていく"),
+                message(&chat, base + 60_000, "明日は晴れらしい"),
+                message(&chat, base + 120_000, "関係ない話"),
+            ],
+        )
+        .unwrap();
+        // Total counts all matches even when limit truncates the hits.
+        let results = search_hits(&conn, "明日は", None, 1).unwrap();
+        assert_eq!(results.total, 2);
+        assert_eq!(results.hits.len(), 1);
+        // FTS5 snippet() wraps the match in [ ].
+        assert!(
+            results.hits[0].snippet.contains("[明日は]"),
+            "snippet: {}",
+            results.hits[0].snippet
+        );
+        // Short LIKE queries get a Rust-built snippet with the same markers.
+        let short = search_hits(&conn, "雨ら", None, 50).unwrap();
+        assert_eq!(short.total, 1);
+        assert!(short.hits[0].snippet.contains("[雨ら]"));
+        // Chat filter applies to the total as well.
+        assert_eq!(
+            search_hits(&conn, "明日は", Some("Bob"), 50).unwrap().total,
+            0
+        );
+    }
+
+    #[test]
+    fn make_snippet_windows_and_marks_truncation() {
+        let body = "あいうえおかきくけこさしすせそたちつてとなにぬねの明日は雨らしいはひふへほまみむめもやゆよらりるれろわをん";
+        let snippet = make_snippet(body, "明日は");
+        assert!(snippet.starts_with('…'));
+        assert!(snippet.ends_with('…'));
+        assert!(snippet.contains("[明日は]"));
+        assert_eq!(make_snippet("明日は雨", "明日は"), "[明日は]雨");
+        // No exact occurrence: head of the body, truncated with ….
+        assert!(make_snippet(&"x".repeat(100), "zzz").ends_with('…'));
     }
 
     fn message(chat: &ChatInfo, ts_ms: i64, body: &str) -> Message {

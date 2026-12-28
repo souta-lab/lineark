@@ -93,9 +93,32 @@ fn render_jsonl(messages: &[Message]) -> Result<String> {
     Ok(out)
 }
 
-fn render_json(messages: &[Message]) -> Result<String> {
-    let records: Vec<MessageRecord<'_>> =
-        messages.iter().map(MessageRecord::from_message).collect();
+#[derive(Serialize)]
+struct SearchRecord<'a> {
+    chat_key: &'a str,
+    chat_name: &'a str,
+    timestamp: String,
+    sender: &'a str,
+    body: &'a str,
+    snippet: &'a str,
+}
+
+impl<'a> SearchRecord<'a> {
+    fn from_hit(hit: &'a db::SearchHit) -> Self {
+        let m = &hit.message;
+        Self {
+            chat_key: &m.chat_key,
+            chat_name: &m.chat_name,
+            timestamp: format_timestamp_iso(m.ts_ms),
+            sender: &m.sender,
+            body: &m.body,
+            snippet: &hit.snippet,
+        }
+    }
+}
+
+fn render_json(hits: &[db::SearchHit]) -> Result<String> {
+    let records: Vec<SearchRecord<'_>> = hits.iter().map(SearchRecord::from_hit).collect();
     let mut out = serde_json::to_string_pretty(&records)?;
     out.push('\n');
     Ok(out)
@@ -118,9 +141,10 @@ fn escape_csv_field(field: &str) -> String {
     }
 }
 
-fn render_csv(messages: &[Message]) -> String {
-    let mut out = String::from("chat_key,chat_name,timestamp,sender,body\n");
-    for m in messages {
+fn render_csv(hits: &[db::SearchHit]) -> String {
+    let mut out = String::from("chat_key,chat_name,timestamp,sender,body,snippet\n");
+    for hit in hits {
+        let m = &hit.message;
         let timestamp = format_timestamp_iso(m.ts_ms);
         let fields = [
             m.chat_key.as_str(),
@@ -128,6 +152,7 @@ fn render_csv(messages: &[Message]) -> String {
             timestamp.as_str(),
             m.sender.as_str(),
             m.body.as_str(),
+            hit.snippet.as_str(),
         ];
         for (i, field) in fields.iter().enumerate() {
             if i > 0 {
@@ -140,9 +165,21 @@ fn render_csv(messages: &[Message]) -> String {
     out
 }
 
-fn render_search_text(messages: &[Message]) -> String {
-    let mut out = String::new();
-    for m in messages {
+/// Header line for text search output: the total hit count, noting how many
+/// are shown when `--limit` truncated the list.
+fn hit_count_line(total: usize, shown: usize) -> String {
+    let noun = if total == 1 { "hit" } else { "hits" };
+    if shown < total {
+        format!("{total} {noun} (showing {shown})\n")
+    } else {
+        format!("{total} {noun}\n")
+    }
+}
+
+fn render_search_text(results: &db::SearchResults) -> String {
+    let mut out = hit_count_line(results.total, results.hits.len());
+    for hit in &results.hits {
+        let m = &hit.message;
         let label = if m.chat_name.is_empty() {
             &m.chat_key
         } else {
@@ -153,7 +190,7 @@ fn render_search_text(messages: &[Message]) -> String {
             format_timestamp(m.ts_ms),
             label,
             m.sender,
-            m.body.replace('\r', "").replace('\n', " / ")
+            hit.snippet.replace('\r', "").replace('\n', " / ")
         ));
     }
     out
@@ -297,11 +334,11 @@ fn run() -> Result<()> {
             format,
             out,
         } => {
-            let messages = db::search(&conn, &query, chat.as_deref(), limit)?;
+            let results = db::search_hits(&conn, &query, chat.as_deref(), limit)?;
             let content = match format {
-                SearchFormat::Text => render_search_text(&messages),
-                SearchFormat::Json => render_json(&messages)?,
-                SearchFormat::Csv => render_csv(&messages),
+                SearchFormat::Text => render_search_text(&results),
+                SearchFormat::Json => render_json(&results.hits)?,
+                SearchFormat::Csv => render_csv(&results.hits),
             };
             write_output(out.as_ref(), &content)?;
         }
@@ -373,11 +410,18 @@ mod tests {
         }
     }
 
+    fn sample_hit(body: &str) -> db::SearchHit {
+        db::SearchHit {
+            message: sample_message(body),
+            snippet: db::make_snippet(body, "明日は"),
+        }
+    }
+
     #[test]
     fn render_json_empty_and_messages() {
         assert_eq!(render_json(&[]).unwrap(), "[]\n");
-        let messages = vec![sample_message("明日は雨らしい\n続き")];
-        let json = render_json(&messages).unwrap();
+        let hits = vec![sample_hit("明日は雨らしい\n続き")];
+        let json = render_json(&hits).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         let arr = parsed.as_array().unwrap();
         assert_eq!(arr.len(), 1);
@@ -386,6 +430,27 @@ mod tests {
         assert_eq!(arr[0]["timestamp"], "2025-10-31T09:12:00+09:00");
         assert_eq!(arr[0]["sender"], "Bob");
         assert_eq!(arr[0]["body"], "明日は雨らしい\n続き");
+        assert_eq!(arr[0]["snippet"], "[明日は]雨らしい\n続き");
+    }
+
+    #[test]
+    fn hit_count_line_reports_total_and_shown() {
+        assert_eq!(hit_count_line(0, 0), "0 hits\n");
+        assert_eq!(hit_count_line(1, 1), "1 hit\n");
+        assert_eq!(hit_count_line(3, 3), "3 hits\n");
+        assert_eq!(hit_count_line(3, 1), "3 hits (showing 1)\n");
+    }
+
+    #[test]
+    fn render_search_text_has_count_header_and_snippet() {
+        let results = db::SearchResults {
+            total: 2,
+            hits: vec![sample_hit("明日は雨らしい\n続き")],
+        };
+        assert_eq!(
+            render_search_text(&results),
+            "2 hits (showing 1)\n2025-10-31 09:12  Alice  Bob: [明日は]雨らしい / 続き\n"
+        );
     }
 
     #[test]
@@ -402,14 +467,15 @@ mod tests {
     fn render_csv_empty_and_escaped_fields() {
         assert_eq!(
             render_csv(&[]),
-            "chat_key,chat_name,timestamp,sender,body\n"
+            "chat_key,chat_name,timestamp,sender,body,snippet\n"
         );
-        let mut msg = sample_message("hello, \"world\"\nnext line");
-        msg.chat_name = "Alice, Inc.".into();
-        let csv = render_csv(&[msg]);
+        let mut hit = sample_hit("hello, \"world\"\nnext line");
+        hit.message.chat_name = "Alice, Inc.".into();
+        hit.snippet = "hello, \"world\"".into();
+        let csv = render_csv(&[hit]);
         assert_eq!(
             csv,
-            "chat_key,chat_name,timestamp,sender,body\nexport:Alice,\"Alice, Inc.\",2025-10-31T09:12:00+09:00,Bob,\"hello, \"\"world\"\"\nnext line\"\n"
+            "chat_key,chat_name,timestamp,sender,body,snippet\nexport:Alice,\"Alice, Inc.\",2025-10-31T09:12:00+09:00,Bob,\"hello, \"\"world\"\"\nnext line\",\"hello, \"\"world\"\"\"\n"
         );
     }
 }
