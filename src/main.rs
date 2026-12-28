@@ -5,7 +5,9 @@ mod snapshot;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use model::{ChatInfo, Message, format_day_time, format_timestamp, format_timestamp_iso};
+use model::{
+    ChatInfo, Message, format_day_time, format_timestamp, format_timestamp_iso, jst_day_start_ms,
+};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
@@ -30,6 +32,12 @@ enum Command {
         query: String,
         #[arg(long)]
         chat: Option<String>,
+        /// Only messages on or after this JST date (YYYY-MM-DD, inclusive)
+        #[arg(long)]
+        since: Option<String>,
+        /// Only messages on or before this JST date (YYYY-MM-DD, inclusive)
+        #[arg(long)]
+        until: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
         #[arg(long, value_enum, default_value_t = SearchFormat::Text)]
@@ -260,6 +268,31 @@ fn write_output(out: Option<&PathBuf>, content: &str) -> Result<()> {
         }
     }
 }
+/// Convert the `--since` / `--until` JST calendar dates into a
+/// `[since_ms, until_ms)` timestamp range. `--until` is inclusive as a
+/// calendar date, so its bound is the start of the following JST day.
+fn parse_date_bounds(
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Result<(Option<i64>, Option<i64>)> {
+    let since_ms = since
+        .map(|s| {
+            jst_day_start_ms(s)
+                .ok_or_else(|| anyhow::anyhow!("invalid --since date {s:?}: expected YYYY-MM-DD"))
+        })
+        .transpose()?;
+    let until_day = until
+        .map(|s| {
+            jst_day_start_ms(s)
+                .ok_or_else(|| anyhow::anyhow!("invalid --until date {s:?}: expected YYYY-MM-DD"))
+        })
+        .transpose()?;
+    if let (Some(a), Some(b)) = (since_ms, until_day) {
+        anyhow::ensure!(a <= b, "--since must not be after --until");
+    }
+    Ok((since_ms, until_day.map(|start| start + 86_400_000)))
+}
+
 fn date_range(first: Option<i64>, last: Option<i64>) -> String {
     match (first, last) {
         (Some(a), Some(b)) => format!("{} .. {}", format_timestamp(a), format_timestamp(b)),
@@ -330,11 +363,15 @@ fn run() -> Result<()> {
         Command::Search {
             query,
             chat,
+            since,
+            until,
             limit,
             format,
             out,
         } => {
-            let results = db::search_hits(&conn, &query, chat.as_deref(), limit)?;
+            let (since_ms, until_ms) = parse_date_bounds(since.as_deref(), until.as_deref())?;
+            let results =
+                db::search_hits(&conn, &query, chat.as_deref(), since_ms, until_ms, limit)?;
             let content = match format {
                 SearchFormat::Text => render_search_text(&results),
                 SearchFormat::Json => render_json(&results.hits)?,
@@ -431,6 +468,28 @@ mod tests {
         assert_eq!(arr[0]["sender"], "Bob");
         assert_eq!(arr[0]["body"], "明日は雨らしい\n続き");
         assert_eq!(arr[0]["snippet"], "[明日は]雨らしい\n続き");
+    }
+
+    #[test]
+    fn parse_date_bounds_uses_inclusive_jst_dates() {
+        assert_eq!(parse_date_bounds(None, None).unwrap(), (None, None));
+        let start = jst_day_start_ms("2025-10-31").unwrap();
+        assert_eq!(
+            parse_date_bounds(Some("2025-10-31"), None).unwrap(),
+            (Some(start), None)
+        );
+        // --until covers the whole JST day: bound is the next day's start.
+        assert_eq!(
+            parse_date_bounds(None, Some("2025-10-31")).unwrap(),
+            (None, Some(start + 86_400_000))
+        );
+        assert_eq!(
+            parse_date_bounds(Some("2025-10-31"), Some("2025-10-31")).unwrap(),
+            (Some(start), Some(start + 86_400_000))
+        );
+        assert!(parse_date_bounds(Some("2025-11-01"), Some("2025-10-31")).is_err());
+        assert!(parse_date_bounds(Some("2025-13-01"), None).is_err());
+        assert!(parse_date_bounds(None, Some("31/10/2025")).is_err());
     }
 
     #[test]

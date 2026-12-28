@@ -88,17 +88,23 @@ pub fn search(
     chat: Option<&str>,
     limit: usize,
 ) -> Result<Vec<Message>> {
-    Ok(search_hits(conn, query, chat, limit)?
+    Ok(search_hits(conn, query, chat, None, None, limit)?
         .hits
         .into_iter()
         .map(|h| h.message)
         .collect())
 }
 
+/// `since_ms` is an inclusive lower bound on `ts_ms`; `until_ms` is an
+/// exclusive upper bound. Callers build both from JST calendar dates
+/// (see `model::jst_day_start_ms`), so `--until 2025-10-31` covers the
+/// whole JST day by passing the start of 2025-11-01 as `until_ms`.
 pub fn search_hits(
     conn: &Connection,
     query: &str,
     chat: Option<&str>,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
     limit: usize,
 ) -> Result<SearchResults> {
     let long = query.chars().count() >= 3;
@@ -112,25 +118,25 @@ pub fn search_hits(
     let (count_sql, sql) = if long {
         (
             format!(
-                "SELECT count(*) FROM messages m JOIN chats c USING(chat_key) JOIN messages_fts ON messages_fts.rowid=m.id WHERE messages_fts MATCH :term AND {CHAT_FILTER}"
+                "SELECT count(*) FROM messages m JOIN chats c USING(chat_key) JOIN messages_fts ON messages_fts.rowid=m.id WHERE messages_fts MATCH :term AND {CHAT_FILTER} AND {DATE_FILTER}"
             ),
             format!(
-                "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id, snippet(messages_fts, 0, '[', ']', '…', 16) FROM messages m JOIN chats c USING(chat_key) JOIN messages_fts ON messages_fts.rowid=m.id WHERE messages_fts MATCH :term AND {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
+                "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id, snippet(messages_fts, 0, '[', ']', '…', 16) FROM messages m JOIN chats c USING(chat_key) JOIN messages_fts ON messages_fts.rowid=m.id WHERE messages_fts MATCH :term AND {CHAT_FILTER} AND {DATE_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
             ),
         )
     } else {
         (
             format!(
-                "SELECT count(*) FROM messages m JOIN chats c USING(chat_key) WHERE m.body LIKE '%' || :term || '%' AND {CHAT_FILTER}"
+                "SELECT count(*) FROM messages m JOIN chats c USING(chat_key) WHERE m.body LIKE '%' || :term || '%' AND {CHAT_FILTER} AND {DATE_FILTER}"
             ),
             format!(
-                "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id, NULL FROM messages m JOIN chats c USING(chat_key) WHERE m.body LIKE '%' || :term || '%' AND {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
+                "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id, NULL FROM messages m JOIN chats c USING(chat_key) WHERE m.body LIKE '%' || :term || '%' AND {CHAT_FILTER} AND {DATE_FILTER} ORDER BY m.ts_ms ASC,m.id ASC LIMIT :limit"
             ),
         )
     };
     let total: i64 = conn.query_row(
         &count_sql,
-        rusqlite::named_params! { ":term": term, ":chat": chat },
+        rusqlite::named_params! { ":term": term, ":chat": chat, ":since": since_ms, ":until": until_ms },
         |r| r.get(0),
     )?;
     let mut stmt = conn.prepare(&sql)?;
@@ -138,6 +144,8 @@ pub fn search_hits(
         rusqlite::named_params! {
             ":term": term,
             ":chat": chat,
+            ":since": since_ms,
+            ":until": until_ms,
             ":limit": i64::try_from(limit).unwrap_or(i64::MAX),
         },
         |r| Ok((map_message(r)?, r.get::<_, Option<String>>(7)?)),
@@ -153,6 +161,11 @@ pub fn search_hits(
         hits,
     })
 }
+
+/// JST date-range filter; `:since` is inclusive, `:until` is exclusive,
+/// and a NULL bound leaves that side open.
+const DATE_FILTER: &str =
+    "(:since IS NULL OR m.ts_ms >= :since) AND (:until IS NULL OR m.ts_ms < :until)";
 
 /// LIKE substring match on chat name or key; `:chat` NULL matches every chat.
 const CHAT_FILTER: &str = "(:chat IS NULL OR c.chat_name LIKE '%' || :chat || '%' OR c.chat_key LIKE '%' || :chat || '%')";
@@ -257,7 +270,7 @@ mod tests {
         )
         .unwrap();
         // Total counts all matches even when limit truncates the hits.
-        let results = search_hits(&conn, "明日は", None, 1).unwrap();
+        let results = search_hits(&conn, "明日は", None, None, None, 1).unwrap();
         assert_eq!(results.total, 2);
         assert_eq!(results.hits.len(), 1);
         // FTS5 snippet() wraps the match in [ ].
@@ -267,13 +280,65 @@ mod tests {
             results.hits[0].snippet
         );
         // Short LIKE queries get a Rust-built snippet with the same markers.
-        let short = search_hits(&conn, "雨ら", None, 50).unwrap();
+        let short = search_hits(&conn, "雨ら", None, None, None, 50).unwrap();
         assert_eq!(short.total, 1);
         assert!(short.hits[0].snippet.contains("[雨ら]"));
         // Chat filter applies to the total as well.
         assert_eq!(
-            search_hits(&conn, "明日は", Some("Bob"), 50).unwrap().total,
+            search_hits(&conn, "明日は", Some("Bob"), None, None, 50)
+                .unwrap()
+                .total,
             0
+        );
+    }
+
+    #[test]
+    fn search_hits_filters_by_jst_date_range() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize(&conn).unwrap();
+        let chat = ChatInfo {
+            chat_key: "export:Alice".into(),
+            chat_name: "Alice".into(),
+            chat_type: String::new(),
+        };
+        // JST boundaries for 2025-10-31: [10-31 00:00 JST, 11-01 00:00 JST).
+        let day_start = crate::model::jst_day_start_ms("2025-10-31").unwrap();
+        let next_day = crate::model::jst_day_start_ms("2025-11-01").unwrap();
+        import(
+            &mut conn,
+            &chat,
+            &[
+                message(&chat, day_start - 1, "明日は前日"),
+                message(&chat, day_start, "明日は当日始端"),
+                message(&chat, next_day - 1, "明日は当日終端"),
+                message(&chat, next_day, "明日は翌日"),
+            ],
+        )
+        .unwrap();
+        // --since 2025-10-31 --until 2025-10-31: both JST bounds inclusive
+        // as calendar dates; the first and last instants of the day match.
+        let both = search_hits(&conn, "明日は", None, Some(day_start), Some(next_day), 50).unwrap();
+        assert_eq!(both.total, 2);
+        assert_eq!(both.hits[0].message.body, "明日は当日始端");
+        assert_eq!(both.hits[1].message.body, "明日は当日終端");
+        // Open-ended bounds.
+        assert_eq!(
+            search_hits(&conn, "明日は", None, Some(day_start), None, 50)
+                .unwrap()
+                .total,
+            3
+        );
+        assert_eq!(
+            search_hits(&conn, "明日は", None, None, Some(next_day), 50)
+                .unwrap()
+                .total,
+            3
+        );
+        assert_eq!(
+            search_hits(&conn, "明日は", None, None, None, 50)
+                .unwrap()
+                .total,
+            4
         );
     }
 
