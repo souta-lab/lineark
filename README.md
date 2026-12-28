@@ -51,6 +51,7 @@ SQLite is bundled with the binary.
 lineark import-export ./fictional-chat.txt
 lineark import-snapshot ./snapshots
 lineark search '明日は' --chat Alice --limit 20
+lineark search '明日は' --since 2025-10-01 --until 2025-10-31
 lineark search '明日は' --format json --out ./matches.json
 lineark search '明日は' --format csv --out ./matches.csv
 lineark chats
@@ -78,6 +79,8 @@ Exports and snapshots keep separate chat identifiers; lineark does not infer tha
 ## 🔍 Search notes
 
 Queries with at least three Unicode characters use FTS5's trigram tokenizer, supporting Japanese substring search without word segmentation. Queries are quoted as literal FTS phrases. Queries of one or two characters use SQLite `LIKE`; `%` and `_` follow LIKE wildcard rules. The optional chat filter also uses LIKE substring matching on name or key.
+
+`search` also accepts `--since YYYY-MM-DD` and `--until YYYY-MM-DD` date filters. Both dates are JST (UTC+9) calendar dates and both are inclusive: `--since 2025-10-31` starts at 2025-10-31 00:00 JST, and `--until 2025-10-31` covers that whole JST day, up to (but not including) 2025-11-01 00:00 JST. Either bound may be omitted, the filters combine with `--chat`, `--limit`, and every `--format`, and an invalid date or a `--since` after `--until` is an error.
 
 Results show the oldest matches first, up to the limit (default 50). In the default `text` format, the first line reports the total hit count (`3 hits`, or `3 hits (showing 1)` when the limit truncates the list), and each result line shows a snippet of the body around the match with the matched text wrapped in `[ ]` and truncated ends marked with `…`; multiline snippets are displayed with ` / ` between lines. Snippets come from FTS5's `snippet()` function for trigram queries; shorter `LIKE` queries get an equivalent snippet built around the first occurrence. Pass `--format json` or `--format csv` to export matching messages (with `chat_key`, `chat_name`, ISO 8601 JST `timestamp`, `sender`, `body`, and `snippet`, preserving newlines), and `--out <path>` to write to a file instead of stdout. All displayed dates use fixed UTC+9.
 

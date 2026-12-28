@@ -50,6 +50,85 @@ fn local_archive_workflow() {
 }
 
 #[test]
+fn search_since_until_filters_by_jst_date() {
+    let dir = std::env::temp_dir().join(format!("lineark-search-dates-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("archive.db");
+    let run = |args: &[&str]| {
+        let result = export_output(&db, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let alice = dir.join("alice.txt");
+    fs::write(
+        &alice,
+        "[LINE] Aliceとのトーク履歴\n2025/10/30(木)\n23:59\tBob\t明日は前日\n2025/10/31(金)\n00:00\tBob\t明日は当日\n2025/11/01(土)\n00:00\tBob\t明日は翌日",
+    )
+    .unwrap();
+    run(&["import-export", alice.to_str().unwrap()]);
+
+    // Both bounds inclusive as JST calendar dates.
+    assert_eq!(
+        run(&[
+            "search",
+            "明日は",
+            "--since",
+            "2025-10-31",
+            "--until",
+            "2025-10-31"
+        ]),
+        "1 hit\n2025-10-31 00:00  Alice  Bob: [明日は]当日\n"
+    );
+    // Open-ended bounds.
+    assert!(run(&["search", "明日は", "--since", "2025-10-31"]).starts_with("2 hits\n"));
+    assert!(run(&["search", "明日は", "--until", "2025-10-31"]).starts_with("2 hits\n"));
+    assert!(run(&["search", "明日は"]).starts_with("3 hits\n"));
+    // The date filter composes with --chat, --limit and --format json.
+    let json = run(&[
+        "search",
+        "明日は",
+        "--chat",
+        "Alice",
+        "--since",
+        "2025-10-31",
+        "--limit",
+        "1",
+        "--format",
+        "json",
+    ]);
+    let records: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["timestamp"], "2025-10-31T00:00:00+09:00");
+
+    // Invalid dates and a reversed range fail with a clear error.
+    for args in [
+        vec!["search", "明日は", "--since", "2025-13-01"],
+        vec!["search", "明日は", "--until", "31/10/2025"],
+        vec![
+            "search",
+            "明日は",
+            "--since",
+            "2025-11-01",
+            "--until",
+            "2025-10-31",
+        ],
+    ] {
+        let bad = export_output(&db, &args);
+        assert!(!bad.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&bad.stderr).contains("error:"),
+            "{args:?}"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn export_text_groups_interleaved_chats() {
     let dir = std::env::temp_dir().join(format!("lineark-export-group-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
