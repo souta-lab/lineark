@@ -29,8 +29,22 @@ fn local_archive_workflow() {
     assert!(run(&["import-export", export.to_str().unwrap()]).contains("(0 new)"));
     assert_eq!(
         run(&["search", "明日は"]),
-        "2025-10-31 09:12  Alice  Bob: 明日は雨らしい / 続き\n"
+        "2025-10-31 09:12  Alice  Bob: [明日は]雨らしい / 続き\n-- 1 hits\n"
     );
+    // --mode fuzzy tolerates a one-character typo; --mode exact requires
+    // the whole body to equal the query.
+    assert!(run(&["search", "明日は雨らしく", "--mode", "fuzzy"]).contains("-- 1 hits"));
+    assert!(run(&["search", "明日は", "--mode", "exact"]).contains("-- 0 hits"));
+    assert!(
+        run(&["search", "明日は雨らしい\n続き", "--mode", "exact"]).contains("-- 1 hits")
+    );
+    let bad_mode = Command::new(env!("CARGO_BIN_EXE_lineark"))
+        .arg("--db")
+        .arg(&db)
+        .args(["search", "明日は", "--mode", "regex"])
+        .output()
+        .unwrap();
+    assert!(!bad_mode.status.success());
     assert!(run(&["chats"]).starts_with("Alice\t1\t2025-10-31 09:12"));
     let snapshots = dir.join("snapshots");
     fs::create_dir_all(&snapshots).unwrap();

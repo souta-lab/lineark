@@ -32,6 +32,11 @@ enum Command {
         chat: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Match mode: partial (substring, default), exact (whole body
+        /// equals the query), or fuzzy (typo-tolerant, ranked by edit
+        /// distance).
+        #[arg(long, value_enum, default_value_t = SearchModeArg::Partial)]
+        mode: SearchModeArg,
     },
     Chats,
     Stats,
@@ -49,6 +54,23 @@ enum Command {
 enum ExportFormat {
     Jsonl,
     Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum SearchModeArg {
+    Exact,
+    Partial,
+    Fuzzy,
+}
+
+impl From<SearchModeArg> for db::SearchMode {
+    fn from(mode: SearchModeArg) -> Self {
+        match mode {
+            SearchModeArg::Exact => db::SearchMode::Exact,
+            SearchModeArg::Partial => db::SearchMode::Partial,
+            SearchModeArg::Fuzzy => db::SearchMode::Fuzzy,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -207,8 +229,17 @@ fn run() -> Result<()> {
                 "imported {total} messages ({added} new) from {imported} files; {skipped} skipped"
             );
         }
-        Command::Search { query, chat, limit } => {
-            for m in db::search(&conn, &query, chat.as_deref(), limit)? {
+        Command::Search {
+            query,
+            chat,
+            limit,
+            mode,
+        } => {
+            let chat = chat.as_deref();
+            let mode = db::SearchMode::from(mode);
+            let hits = db::search_hits_mode(&conn, &query, chat, limit, mode)?;
+            for hit in &hits {
+                let m = &hit.message;
                 let label = if m.chat_name.is_empty() {
                     &m.chat_key
                 } else {
@@ -219,8 +250,26 @@ fn run() -> Result<()> {
                     format_timestamp(m.ts_ms),
                     label,
                     m.sender,
-                    m.body.replace('\r', "").replace('\n', " / ")
+                    hit.snippet.replace('\r', "").replace('\n', " / ")
                 );
+            }
+            let total = db::search_count_mode(&conn, &query, chat, mode)?;
+            if hits.len() < total {
+                println!("-- {total} hits (showing first {})", hits.len());
+            } else {
+                println!("-- {total} hits");
+            }
+            if chat.is_none() && total > 0 {
+                let by_chat = db::search_counts_by_chat_mode(&conn, &query, None, mode)?;
+                if by_chat.len() > 1 {
+                    let parts: Vec<String> = by_chat
+                        .iter()
+                        .map(|(key, name, n)| {
+                            format!("{}: {n}", if name.is_empty() { key } else { name })
+                        })
+                        .collect();
+                    println!("-- by chat: {}", parts.join(", "));
+                }
             }
         }
         Command::Chats => {

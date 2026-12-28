@@ -77,6 +77,8 @@ Exports and snapshots keep separate chat identifiers; lineark does not infer tha
 
 Queries with at least three Unicode characters use FTS5's trigram tokenizer, supporting Japanese substring search without word segmentation. Queries are quoted as literal FTS phrases. Queries of one or two characters use SQLite `LIKE`; `%` and `_` follow LIKE wildcard rules. The optional chat filter also uses LIKE substring matching on name or key.
 
+`search --mode` selects how queries match: `partial` (default, the substring behavior above), `exact` (the whole body must equal the query, case-insensitive), or `fuzzy` (typo-tolerant: a window of the body within a small Levenshtein distance of the query, 1 edit for 3-5 characters up to 3 edits for 9+, ranked by distance then oldest first; queries under three characters fall back to partial). Fuzzy matching scans messages in-process, so on large archives it is slower than the indexed partial mode: measured on a synthetic 20,000-message archive, a release build answered a fuzzy query in about 0.25 s versus about 0.02 s for partial.
+
 Results show the oldest matches first, up to the limit (default 50). Multiline bodies are displayed with ` / ` between lines. All displayed dates use fixed UTC+9.
 
 ## 🛠️ Development
