@@ -30,7 +30,7 @@ LINE redistributes only recent history to new clients. Exported phone histories 
 
 - Import UTF-8 phone exports and JSON snapshots.
 - Deduplicate messages by chat, timestamp, sender, and body.
-- Search Japanese and other text with SQLite FTS5, with optional JSON or CSV export.
+- Search Japanese and other text with SQLite FTS5, with highlighted snippets, a total hit count, and optional JSON or CSV export.
 - List chats and archive statistics. Display timestamps in Japan time (UTC+9).
 - Export messages as JSONL or LINE-style text, to stdout or a file.
 
@@ -79,7 +79,7 @@ Exports and snapshots keep separate chat identifiers; lineark does not infer tha
 
 Queries with at least three Unicode characters use FTS5's trigram tokenizer, supporting Japanese substring search without word segmentation. Queries are quoted as literal FTS phrases. Queries of one or two characters use SQLite `LIKE`; `%` and `_` follow LIKE wildcard rules. The optional chat filter also uses LIKE substring matching on name or key.
 
-Results show the oldest matches first, up to the limit (default 50). In the default `text` format, multiline bodies are displayed with ` / ` between lines. Pass `--format json` or `--format csv` to export matching messages (with `chat_key`, `chat_name`, ISO 8601 JST `timestamp`, `sender`, and `body`, preserving newlines), and `--out <path>` to write to a file instead of stdout. All displayed dates use fixed UTC+9.
+Results show the oldest matches first, up to the limit (default 50). In the default `text` format, the first line reports the total hit count (`3 hits`, or `3 hits (showing 1)` when the limit truncates the list), and each result line shows a snippet of the body around the match with the matched text wrapped in `[ ]` and truncated ends marked with `…`; multiline snippets are displayed with ` / ` between lines. Snippets come from FTS5's `snippet()` function for trigram queries; shorter `LIKE` queries get an equivalent snippet built around the first occurrence. Pass `--format json` or `--format csv` to export matching messages (with `chat_key`, `chat_name`, ISO 8601 JST `timestamp`, `sender`, `body`, and `snippet`, preserving newlines), and `--out <path>` to write to a file instead of stdout. All displayed dates use fixed UTC+9.
 
 ## 🛠️ Development
 

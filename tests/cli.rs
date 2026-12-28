@@ -29,7 +29,12 @@ fn local_archive_workflow() {
     assert!(run(&["import-export", export.to_str().unwrap()]).contains("(0 new)"));
     assert_eq!(
         run(&["search", "明日は"]),
-        "2025-10-31 09:12  Alice  Bob: 明日は雨らしい / 続き\n"
+        "1 hit\n2025-10-31 09:12  Alice  Bob: [明日は]雨らしい / 続き\n"
+    );
+    // The header reports the total before --limit is applied.
+    assert_eq!(
+        run(&["search", "明日は", "--limit", "0"]),
+        "1 hit (showing 0)\n"
     );
     assert!(run(&["chats"]).starts_with("Alice\t1\t2025-10-31 09:12"));
     let snapshots = dir.join("snapshots");
@@ -252,6 +257,12 @@ fn search_export_json_and_csv() {
     assert_eq!(records[1]["chat_name"], "Alice");
     assert_eq!(records[1]["body"], "明日は雨, \"傘\"が必要\n続き");
     assert_eq!(records[2]["timestamp"], "2025-11-01T10:00:00+09:00");
+    // Every record carries a snippet with the match wrapped in [ ].
+    assert!(
+        records
+            .iter()
+            .all(|r| r["snippet"].as_str().unwrap().contains("[明日は]"))
+    );
 
     // --chat and --limit apply to JSON output.
     let limited: Vec<serde_json::Value> = serde_json::from_str(&run(&[
@@ -277,13 +288,13 @@ fn search_export_json_and_csv() {
     let csv = run(&["search", "明日は", "--chat", "Alice", "--format", "csv"]);
     assert_eq!(
         csv,
-        "chat_key,chat_name,timestamp,sender,body\nexport:Alice,Alice,2025-10-31T09:12:00+09:00,Bob,\"明日は雨, \"\"傘\"\"が必要\n続き\"\nexport:Alice,Alice,2025-11-01T10:00:00+09:00,Alice,明日は晴れ\n"
+        "chat_key,chat_name,timestamp,sender,body,snippet\nexport:Alice,Alice,2025-10-31T09:12:00+09:00,Bob,\"明日は雨, \"\"傘\"\"が必要\n続き\",\"[明日は]雨, \"\"傘\"\"が必要\n続き\"\nexport:Alice,Alice,2025-11-01T10:00:00+09:00,Alice,明日は晴れ,[明日は]晴れ\n"
     );
 
     // Empty search produces header-only CSV.
     assert_eq!(
         run(&["search", "存在しない語句", "--format", "csv"]),
-        "chat_key,chat_name,timestamp,sender,body\n"
+        "chat_key,chat_name,timestamp,sender,body,snippet\n"
     );
 
     // --out writes JSON / CSV to a file and leaves stdout empty.
