@@ -416,9 +416,23 @@ mod tests {
         assert_eq!(filtered.len(), 2);
         assert!(filtered.iter().all(|m| m.chat_key == "export:Alice"));
         // Matching also works on the chat key, like the search --chat filter.
-        assert_eq!(export_messages(&conn, Some("c0123"), None, None).unwrap().len(), 1);
-        assert_eq!(export_messages(&conn, Some("Group"), None, None).unwrap().len(), 1);
-        assert!(export_messages(&conn, Some("Nobody"), None, None).unwrap().is_empty());
+        assert_eq!(
+            export_messages(&conn, Some("c0123"), None, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            export_messages(&conn, Some("Group"), None, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            export_messages(&conn, Some("Nobody"), None, None)
+                .unwrap()
+                .is_empty()
+        );
 
         // Date range: [since, until) — since inclusive, until exclusive.
         let ranged = export_messages(&conn, None, Some(base), Some(base + 60_000)).unwrap();
@@ -430,8 +444,7 @@ mod tests {
         let bodies: Vec<&str> = until_only.iter().map(|m| m.body.as_str()).collect();
         assert_eq!(bodies, ["earlier"]);
         // The range composes with the chat filter.
-        let alice_ranged =
-            export_messages(&conn, Some("Alice"), Some(base + 1), None).unwrap();
+        let alice_ranged = export_messages(&conn, Some("Alice"), Some(base + 1), None).unwrap();
         assert_eq!(alice_ranged.len(), 1);
         assert_eq!(alice_ranged[0].body, "second");
     }

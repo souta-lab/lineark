@@ -82,12 +82,24 @@ fn export_since_until_filters_by_jst_date() {
     };
     // Both bounds inclusive as JST calendar dates.
     assert_eq!(
-        bodies(&run(&["export", "--since", "2025-10-31", "--until", "2025-10-31"])),
+        bodies(&run(&[
+            "export",
+            "--since",
+            "2025-10-31",
+            "--until",
+            "2025-10-31"
+        ])),
         ["当日"]
     );
     // Open-ended bounds and no filter.
-    assert_eq!(bodies(&run(&["export", "--since", "2025-10-31"])), ["当日", "翌日"]);
-    assert_eq!(bodies(&run(&["export", "--until", "2025-10-31"])), ["前日", "当日"]);
+    assert_eq!(
+        bodies(&run(&["export", "--since", "2025-10-31"])),
+        ["当日", "翌日"]
+    );
+    assert_eq!(
+        bodies(&run(&["export", "--until", "2025-10-31"])),
+        ["前日", "当日"]
+    );
     assert_eq!(bodies(&run(&["export"])).len(), 3);
     // Invalid dates and a reversed range fail with a clear error.
     for args in [
