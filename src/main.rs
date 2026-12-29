@@ -46,7 +46,14 @@ enum Command {
         out: Option<PathBuf>,
     },
     Chats,
-    Stats,
+    Stats {
+        /// Only messages on or after this JST date (YYYY-MM-DD, inclusive)
+        #[arg(long)]
+        since: Option<String>,
+        /// Only messages on or before this JST date (YYYY-MM-DD, inclusive)
+        #[arg(long)]
+        until: Option<String>,
+    },
     Export {
         #[arg(long)]
         chat: Option<String>,
@@ -397,21 +404,38 @@ fn run() -> Result<()> {
                 );
             }
         }
-        Command::Stats => {
+        Command::Stats { since, until } => {
+            let (since_ms, until_ms) = parse_date_bounds(since.as_deref(), until.as_deref())?;
+            // Same `[since_ms, until_ms)` range as search/export: `:since` is
+            // inclusive, `:until` is exclusive (start of the next JST day).
+            const RANGE: &str =
+                "(:since IS NULL OR ts_ms >= :since) AND (:until IS NULL OR ts_ms < :until)";
             let (total, first, last): (i64, Option<i64>, Option<i64>) = conn.query_row(
-                "SELECT count(*),min(ts_ms),max(ts_ms) FROM messages",
-                [],
+                &format!("SELECT count(*),min(ts_ms),max(ts_ms) FROM messages WHERE {RANGE}"),
+                rusqlite::named_params! { ":since": since_ms, ":until": until_ms },
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            let chats: i64 = conn.query_row("SELECT count(*) FROM chats", [], |r| r.get(0))?;
+            // Unfiltered, `chats` counts every known chat (even empty ones);
+            // filtered, it counts the chats that have messages in the range.
+            let chats: i64 = if since_ms.is_none() && until_ms.is_none() {
+                conn.query_row("SELECT count(*) FROM chats", [], |r| r.get(0))?
+            } else {
+                conn.query_row(
+                    &format!("SELECT count(DISTINCT chat_key) FROM messages WHERE {RANGE}"),
+                    rusqlite::named_params! { ":since": since_ms, ":until": until_ms },
+                    |r| r.get(0),
+                )?
+            };
             println!(
                 "messages: {total}\nchats: {chats}\ndate range: {}",
                 date_range(first, last)
             );
             for source in ["export", "snapshot"] {
                 let count: i64 = conn.query_row(
-                    "SELECT count(*) FROM messages WHERE source=?1",
-                    [source],
+                    &format!("SELECT count(*) FROM messages WHERE source=:source AND {RANGE}"),
+                    rusqlite::named_params! {
+                        ":source": source, ":since": since_ms, ":until": until_ms
+                    },
                     |r| r.get(0),
                 )?;
                 println!("{source}: {count}");
