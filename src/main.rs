@@ -50,6 +50,10 @@ enum Command {
     Export {
         #[arg(long)]
         chat: Option<String>,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        until: Option<String>,
         #[arg(long, value_enum, default_value_t = ExportFormat::Jsonl)]
         format: ExportFormat,
         #[arg(long)]
@@ -413,8 +417,15 @@ fn run() -> Result<()> {
                 println!("{source}: {count}");
             }
         }
-        Command::Export { chat, format, out } => {
-            let messages = db::export_messages(&conn, chat.as_deref())?;
+        Command::Export {
+            chat,
+            since,
+            until,
+            format,
+            out,
+        } => {
+            let (since_ms, until_ms) = parse_date_bounds(since.as_deref(), until.as_deref())?;
+            let messages = db::export_messages(&conn, chat.as_deref(), since_ms, until_ms)?;
             let content = match format {
                 ExportFormat::Jsonl => render_jsonl(&messages)?,
                 ExportFormat::Text => render_text(&messages),

@@ -50,6 +50,63 @@ fn local_archive_workflow() {
 }
 
 #[test]
+fn export_since_until_filters_by_jst_date() {
+    let dir = std::env::temp_dir().join(format!("lineark-export-dates-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("archive.db");
+    let run = |args: &[&str]| {
+        let result = export_output(&db, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let alice = dir.join("alice.txt");
+    fs::write(
+        &alice,
+        "[LINE] Aliceとのトーク履歴\n2025/10/30(木)\n23:59\tBob\t前日\n2025/10/31(金)\n00:00\tBob\t当日\n2025/11/01(土)\n00:00\tBob\t翌日",
+    )
+    .unwrap();
+    run(&["import-export", alice.to_str().unwrap()]);
+
+    let bodies = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter_map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .and_then(|v| v["body"].as_str().map(str::to_owned))
+            })
+            .collect()
+    };
+    // Both bounds inclusive as JST calendar dates.
+    assert_eq!(
+        bodies(&run(&["export", "--since", "2025-10-31", "--until", "2025-10-31"])),
+        ["当日"]
+    );
+    // Open-ended bounds and no filter.
+    assert_eq!(bodies(&run(&["export", "--since", "2025-10-31"])), ["当日", "翌日"]);
+    assert_eq!(bodies(&run(&["export", "--until", "2025-10-31"])), ["前日", "当日"]);
+    assert_eq!(bodies(&run(&["export"])).len(), 3);
+    // Invalid dates and a reversed range fail with a clear error.
+    for args in [
+        vec!["export", "--since", "2025-13-01"],
+        vec!["export", "--until", "31/10/2025"],
+        vec!["export", "--since", "2025-11-01", "--until", "2025-10-31"],
+    ] {
+        let bad = export_output(&db, &args);
+        assert!(!bad.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&bad.stderr).contains("error:"),
+            "{args:?}"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn search_since_until_filters_by_jst_date() {
     let dir = std::env::temp_dir().join(format!("lineark-search-dates-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
