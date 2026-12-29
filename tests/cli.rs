@@ -119,6 +119,78 @@ fn export_since_until_filters_by_jst_date() {
 }
 
 #[test]
+fn stats_since_until_filters_by_jst_date() {
+    let dir = std::env::temp_dir().join(format!("lineark-stats-dates-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("archive.db");
+    let run = |args: &[&str]| {
+        let result = export_output(&db, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let alice = dir.join("alice.txt");
+    fs::write(
+        &alice,
+        "[LINE] Aliceとのトーク履歴\n2025/10/30(木)\n23:59\tBob\t前日\n2025/10/31(金)\n00:00\tBob\t当日\n2025/11/01(土)\n00:00\tBob\t翌日",
+    )
+    .unwrap();
+    let bob = dir.join("bob.txt");
+    fs::write(
+        &bob,
+        "[LINE] Bobとのトーク履歴\n2025/10/31(金)\n12:00\tAlice\t当日その2",
+    )
+    .unwrap();
+    run(&["import-export", alice.to_str().unwrap()]);
+    run(&["import-export", bob.to_str().unwrap()]);
+
+    // Unfiltered stats cover everything.
+    let all = run(&["stats"]);
+    assert!(all.contains("messages: 4\nchats: 2"), "{all}");
+    assert!(all.contains("export: 4\nsnapshot: 0"), "{all}");
+
+    // Both bounds inclusive as JST calendar dates: only the 10/31 messages,
+    // spanning both chats, and the date range shrinks to that day.
+    let day = run(&["stats", "--since", "2025-10-31", "--until", "2025-10-31"]);
+    assert!(day.contains("messages: 2\nchats: 2"), "{day}");
+    assert!(
+        day.contains("date range: 2025-10-31 00:00 .. 2025-10-31 12:00"),
+        "{day}"
+    );
+    assert!(day.contains("export: 2\nsnapshot: 0"), "{day}");
+
+    // Open-ended bounds.
+    let from = run(&["stats", "--since", "2025-10-31"]);
+    assert!(from.contains("messages: 3\nchats: 2"), "{from}");
+    let to = run(&["stats", "--until", "2025-10-30"]);
+    assert!(to.contains("messages: 1\nchats: 1"), "{to}");
+
+    // A range with no messages reports an empty date range.
+    let empty = run(&["stats", "--since", "2026-01-01"]);
+    assert!(empty.contains("messages: 0\nchats: 0"), "{empty}");
+    assert!(empty.contains("date range: (empty)"), "{empty}");
+
+    // Invalid dates and a reversed range fail with a clear error.
+    for args in [
+        vec!["stats", "--since", "2025-13-01"],
+        vec!["stats", "--until", "31/10/2025"],
+        vec!["stats", "--since", "2025-11-01", "--until", "2025-10-31"],
+    ] {
+        let bad = export_output(&db, &args);
+        assert!(!bad.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&bad.stderr).contains("error:"),
+            "{args:?}"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn search_since_until_filters_by_jst_date() {
     let dir = std::env::temp_dir().join(format!("lineark-search-dates-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

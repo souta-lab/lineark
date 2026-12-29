@@ -56,6 +56,7 @@ lineark search '明日は' --format json --out ./matches.json
 lineark search '明日は' --format csv --out ./matches.csv
 lineark chats
 lineark stats
+lineark stats --since 2025-10-01 --until 2025-10-31
 lineark export
 lineark export --format text --chat Alice
 lineark export --since 2025-10-01 --until 2025-10-31
@@ -80,6 +81,8 @@ Exports and snapshots keep separate chat identifiers; lineark does not infer tha
 ## 🔍 Search notes
 
 Queries with at least three Unicode characters use FTS5's trigram tokenizer, supporting Japanese substring search without word segmentation. Queries are quoted as literal FTS phrases. Queries of one or two characters use SQLite `LIKE`; `%` and `_` follow LIKE wildcard rules. The optional chat filter also uses LIKE substring matching on name or key.
+
+`stats` also accepts `--since YYYY-MM-DD` and `--until YYYY-MM-DD` date filters with the same JST semantics: the message count, the per-source counts, and the date range are computed over messages in the range only, and `chats` counts the chats that have messages in the range (unfiltered, it counts every known chat). An invalid date or a `--since` after `--until` is an error.
 
 `search` also accepts `--since YYYY-MM-DD` and `--until YYYY-MM-DD` date filters. Both dates are JST (UTC+9) calendar dates and both are inclusive: `--since 2025-10-31` starts at 2025-10-31 00:00 JST, and `--until 2025-10-31` covers that whole JST day, up to (but not including) 2025-11-01 00:00 JST. Either bound may be omitted, the filters combine with `--chat`, `--limit`, and every `--format`, and an invalid date or a `--since` after `--until` is an error.
 
