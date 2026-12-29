@@ -183,13 +183,22 @@ fn map_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
 }
 
 /// All messages of the chats matching `chat` (substring of name or key; `None`
-/// = every chat), oldest first.
-pub fn export_messages(conn: &Connection, chat: Option<&str>) -> Result<Vec<Message>> {
+/// = every chat) within `[since_ms, until_ms)` (either bound `None` = open),
+/// oldest first.
+pub fn export_messages(
+    conn: &Connection,
+    chat: Option<&str>,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+) -> Result<Vec<Message>> {
     let sql = format!(
-        "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id FROM messages m JOIN chats c USING(chat_key) WHERE {CHAT_FILTER} ORDER BY m.ts_ms ASC,m.id ASC"
+        "SELECT m.chat_key,c.chat_name,m.ts_ms,m.sender,m.body,m.source,m.source_id FROM messages m JOIN chats c USING(chat_key) WHERE {CHAT_FILTER} AND {DATE_FILTER} ORDER BY m.ts_ms ASC,m.id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::named_params! { ":chat": chat }, map_message)?;
+    let rows = stmt.query_map(
+        rusqlite::named_params! { ":chat": chat, ":since": since_ms, ":until": until_ms },
+        map_message,
+    )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -398,17 +407,45 @@ mod tests {
         )
         .unwrap();
 
-        let all = export_messages(&conn, None).unwrap();
+        let all = export_messages(&conn, None, None, None).unwrap();
         let bodies: Vec<&str> = all.iter().map(|m| m.body.as_str()).collect();
         assert_eq!(bodies, ["earlier", "first", "second"]);
         assert_eq!(all[1].chat_name, "Alice");
 
-        let filtered = export_messages(&conn, Some("Alice")).unwrap();
+        let filtered = export_messages(&conn, Some("Alice"), None, None).unwrap();
         assert_eq!(filtered.len(), 2);
         assert!(filtered.iter().all(|m| m.chat_key == "export:Alice"));
         // Matching also works on the chat key, like the search --chat filter.
-        assert_eq!(export_messages(&conn, Some("c0123")).unwrap().len(), 1);
-        assert_eq!(export_messages(&conn, Some("Group")).unwrap().len(), 1);
-        assert!(export_messages(&conn, Some("Nobody")).unwrap().is_empty());
+        assert_eq!(
+            export_messages(&conn, Some("c0123"), None, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            export_messages(&conn, Some("Group"), None, None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            export_messages(&conn, Some("Nobody"), None, None)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Date range: [since, until) — since inclusive, until exclusive.
+        let ranged = export_messages(&conn, None, Some(base), Some(base + 60_000)).unwrap();
+        let bodies: Vec<&str> = ranged.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, ["first"]);
+        let since_only = export_messages(&conn, None, Some(base), None).unwrap();
+        assert_eq!(since_only.len(), 2);
+        let until_only = export_messages(&conn, None, None, Some(base)).unwrap();
+        let bodies: Vec<&str> = until_only.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, ["earlier"]);
+        // The range composes with the chat filter.
+        let alice_ranged = export_messages(&conn, Some("Alice"), Some(base + 1), None).unwrap();
+        assert_eq!(alice_ranged.len(), 1);
+        assert_eq!(alice_ranged[0].body, "second");
     }
 }
